@@ -11,6 +11,18 @@
 
 ---
 
+## ⚠️ REGRA DO USUÁRIO — NUNCA MANDAR O USUÁRIO FAZER NADA
+
+Quando algo der errado (dash desatualizada, build parado, deploy falho etc.),
+**o Claude executa a correção ele mesmo** e só depois reporta. Nunca responder
+"vá fazer X" / "confira Y no site Z". Dispare o workflow você mesmo:
+`gh api -X POST repos/metrics-odr/dash-maya-shopp/actions/workflows/deploy.yml/dispatches -f ref=main`
+(funciona do sandbox) e acompanhe o run até concluir. Dash só com dados de
+ontem = último deploy velho (cron-job.org parado): dispare o deploy.yml e avise
+que o cron externo precisa de atenção, sem delegar a tarefa.
+
+---
+
 ## ✅ CHECKLIST DE NOVO CLIENTE
 
 Ordem para colocar um cliente novo no ar. Cada item aponta o arquivo e o marcador.
