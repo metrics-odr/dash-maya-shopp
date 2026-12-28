@@ -163,6 +163,92 @@ def period_metrics(media, ga, sales, a, b, tax):
             "campanhas": camps, "top_anuncios": top, "piores_anuncios": worst}
 
 
+# --------------------------------------------------------------------------- #
+# "Como aparece na tela": mesma conta do app.js (scopeData/mediaSales). Nas páginas
+# Meta e Google, compras e faturamento vêm das colunas da própria plataforma (pu/pr),
+# não da aba Compras. O funil do Meta vem da aba do Meta; o do Google, do GA4.
+# Campos ADICIONAIS: os blocos antigos do JSON não mudam. Sem dado de comprador.
+# --------------------------------------------------------------------------- #
+def add_platform(a: dict, m: dict, tax: float) -> None:
+    add_media(a, m, tax)
+    a["vendas"] += m.get("pu", 0)
+    a["fat"] += m.get("pr", 0)
+    if m["ch"] == "meta":
+        a["pv"] += m.get("lp", 0)
+        a["pvp"] += m.get("lp", 0)
+        a["vi"] += m.get("cv", 0)
+        a["atc"] += m.get("ac", 0)
+        a["ck"] += m.get("ic", 0)
+
+
+def platform_tab(media, ga, ch, a, b, tax):
+    bk = new_bucket()
+    for m in media:
+        if m["ch"] == ch and in_range(m["d"], a, b):
+            add_platform(bk, m, tax)
+    if ch != "meta":
+        for g in ga:
+            if g["ch"] == ch and in_range(g["d"], a, b):
+                add_ga(bk, g)
+    return pack(derive(bk))
+
+
+def platform_rows(media, a, b, tax, keys, links=None, limit=10):
+    mp = {}
+    for m in media:
+        if m["ch"] in ("meta", "google") and in_range(m["d"], a, b):
+            add_platform(mp.setdefault(tuple(m[k] for k in keys), new_bucket()), m, tax)
+    out = []
+    for key, bk in mp.items():
+        d = derive(bk)
+        name = key[-1]
+        if d["gasto"] <= 0 or name == "(sem anúncio)":
+            continue
+        row = {"canal": key[0], "nome": name, "gasto": r(d["gasto"], 2), "vendas": d["vendas"], "fat": r(d["fat"], 2),
+               "cac": r(d["cac"], 2), "roas": r(d["roas"], 2), "ctr": r(d["ctr"], 4), "cpm": r(d["cpm"], 2)}
+        if links is not None and links.get(name):
+            row["link"] = links[name]
+        out.append(row)
+    out.sort(key=lambda x: (-x["vendas"], -x["gasto"]))
+    return out[:limit]
+
+
+def products(sales, a, b, limit=10):
+    mp, total = {}, 0.0
+    for s in sales:
+        if in_range(s["d"], a, b):
+            p = mp.setdefault(s["prod"], [0, 0.0])
+            p[0] += s["n"]
+            p[1] += s["val"]
+            total += s["val"]
+    rows = sorted(mp.items(), key=lambda kv: -kv[1][1])[:limit]
+    return [{"produto": k, "itens": n, "fat": r(v, 2), "pct_fat": r(sd(v, total), 4)} for k, (n, v) in rows]
+
+
+def on_screen(media, ga, sales, links, a, b, tax):
+    return {
+        "meta": platform_tab(media, ga, "meta", a, b, tax),
+        "google": platform_tab(media, ga, "google", a, b, tax),
+        "campanhas": platform_rows(media, a, b, tax, ("ch", "camp"), limit=15),
+        "anuncios": platform_rows([m for m in media if m["ch"] == "meta"], a, b, tax, ("ch", "ad"), links),
+        "produtos": products(sales, a, b),
+    }
+
+
+def daily_rows(media, ga, sales, last: str, tax, days=45):
+    first = (date.fromisoformat(last) - timedelta(days=days - 1)).isoformat()
+    out = []
+    for i in range(days):
+        d = (date.fromisoformat(first) + timedelta(days=i)).isoformat()
+        row = {"data": d}
+        for name, v in (("loja", pack(derive(totals(media, ga, sales, d, d, None, tax)))),
+                        ("meta", platform_tab(media, ga, "meta", d, d, tax)),
+                        ("google", platform_tab(media, ga, "google", d, d, tax))):
+            row[name] = {k: v[k] for k in ("gasto", "vendas", "fat", "roas", "cac", "cpm", "ctr")}
+        out.append(row)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--meta-file")
@@ -196,7 +282,11 @@ def main():
         "metas": {"cac": B.get("cac_target"), "roas": B.get("roas_target")},
         "canais_com_midia": B.get("channels_with_data"),
         "ticket_medio_geral": r(derive(totals(media, ga, sales, B["date_min"], B["date_max"], None, tax))["ticket"], 2),
-        "periodos": {k: period_metrics(media, ga, sales, a, b, tax) for k, (a, b) in ps.items()},
+        "moeda": "BRL",
+        "periodos": {k: {**period_metrics(media, ga, sales, a, b, tax),
+                         "na_tela": on_screen(media, ga, sales, data.get("ad_links") or {}, a, b, tax)}
+                     for k, (a, b) in ps.items()},
+        "dias": daily_rows(media, ga, sales, B["today"], tax),
     }
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
